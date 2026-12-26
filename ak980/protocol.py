@@ -163,12 +163,14 @@ RAW_CHECKSUM_AT = 32
 RAW_CHUNK = 28            # байт блоба в одном кадре
 RAW_CONFIG_LEN = 0x10     # длина полезной части конфиг-кадра
 RAW_TRAILER_AT = 14       # трейлер AA 55 внутри полезной части (байты 18..19 кадра)
-RAW_ECHO_TRIES = 25
+RAW_ECHO_TRIES = 8
 RAW_WRITE_RETRY_S = 0.010
 RAW_AFTER_WRITE_S = 0.005
 RAW_BETWEEN_TRIES_S = 0.008
-RAW_READ_TIMEOUT_MS = 10
+RAW_READ_TIMEOUT_MS = 80
 RAW_BETWEEN_CHUNKS_S = 0.002
+RAW_PING_TRIES = 3
+RAW_PING_RETRY_S = 0.100
 
 
 class RawOp(IntEnum):
@@ -349,21 +351,8 @@ class Transport:
             return Result(True, resp)
 
     def _drain_raw(self) -> None:
-        """Очищает буфер входных отчётов 2.4G от устаревших пакетов (без блокирующего timeout=0 в hidapi)."""
-        if hasattr(self.device, "set_nonblocking"):
-            try:
-                self.device.set_nonblocking(1)
-                for _ in range(8):
-                    if not self.device.read(RAW_LEN):
-                        break
-            except (OSError, ValueError):
-                pass
-            finally:
-                try:
-                    self.device.set_nonblocking(0)
-                except (OSError, ValueError):
-                    pass
-            return
+        """Очищает буфер входных отчётов 2.4G (timeout=1 мс без переключения nonblocking,
+        чтобы на Windows hidapi не оставлять висящий overlapped ReadFile)."""
         for _ in range(8):
             try:
                 if not self.device.read(RAW_LEN, 1):
@@ -733,12 +722,25 @@ class Keyboard:
 
     # -- команды
     def handshake(self) -> None:
-        """USB: 04 18 (ACK). 2.4G: кадр-пинг с опкодом 02 и проверкой эха (0x44F790)."""
+        """USB: 04 18 (ACK). 2.4G: кадр-пинг с опкодом 02 и эхом (до 3 попыток, чтобы разбудить радиоканал)."""
         with self.t.session():
-            if self.raw:
-                self._frame(make_frame(RawOp.PING, 0, 0))
-            else:
+            if not self.raw:
                 self._send(make_pdata(Op.HANDSHAKE))
+                return
+            ping = make_frame(RawOp.PING, 0, 0)
+            last_exc: Optional[ProtocolError] = None
+            for attempt in range(RAW_PING_TRIES):
+                try:
+                    self._frame(ping)
+                    return
+                except ProtocolError as exc:
+                    if exc.io_error:
+                        raise
+                    last_exc = exc
+                    if attempt + 1 < RAW_PING_TRIES:
+                        self.t._sleep(RAW_PING_RETRY_S)
+            if last_exc is not None:
+                raise last_exc
 
     def set_light(self, mode: int, rgb: tuple[int, int, int], brightness: int, speed: int,
                   direction: int, colorful: bool = False) -> None:

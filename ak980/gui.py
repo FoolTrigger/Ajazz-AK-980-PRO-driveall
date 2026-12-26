@@ -543,7 +543,7 @@ class MainWindow(QMainWindow):
         self.mode_combo.addItem("Авто (USB и 2.4G)", None)
         for m in MODES:
             self.mode_combo.addItem(m.label, m.key)
-        self.mode_combo.currentIndexChanged.connect(lambda _i: (self.refresh_devices(), self._sync_dry_mode()))
+        self.mode_combo.currentIndexChanged.connect(self._mode_changed)
         self.dev_combo = QComboBox()
         form = QFormLayout()
         form.addRow("Режим подключения", self.mode_combo)
@@ -1149,6 +1149,17 @@ class MainWindow(QMainWindow):
             self._update_state()
             return
         self._apply_device_list(all_devs)
+
+    def _mode_changed(self, _index: int = 0) -> None:
+        self.refresh_devices()
+        self._sync_dry_mode()
+        if not self.connected and not self.transport.dry_run and self.auto_chk.isChecked():
+            cands = self._candidates()
+            if cands:
+                self._want_reconnect = True
+                self._reconnect_attempts = 0
+                self._next_reconnect_at = 0.0
+                self.connect_devices(cands, interactive=False)
 
     def _connect_selected(self) -> None:
         idx = self.dev_combo.currentIndex()

@@ -384,6 +384,19 @@ def test_raw_echo_and_errors():
     kb.handshake()                                                        # без проверки эха
     assert echo_ok(make_frame(2, 0, 0), bytes((2, 0, 0)))
 
+    # 2.4G wake-retry: первый пинг без эха будит радиоканал, второй отвечает -> handshake успешен
+    class WakeupRawDevice(FakeRawDevice):
+        def read(self, n, timeout=0):
+            if timeout <= 1:
+                return []
+            if len(self.frames) == 1:
+                return []
+            return super().read(n, timeout)
+
+    wkb, wdev, wsleeps = raw_kb(WakeupRawDevice())
+    wkb.handshake()
+    assert len(wdev.frames) == 2 and 0.100 in wsleeps
+
 
 def test_exit_session_only_for_usb():
     kb, dev, _ = kb_with()
