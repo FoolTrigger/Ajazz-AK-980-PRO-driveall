@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Пример макроса для AJAZZ AK980 (совместим с AK980Config и оригинальным DeviceDriver.exe).
+  Импорт в программе: вкладка «Макросы» -> «Импорт XML…» -> выбрать этот файл.
+
+  Действие примера: нажимает Ctrl + Shift + C, ждёт 50 мс и делает клик левой кнопкой мыши (ЛКМ).
+
+  Справочник атрибутов <item>:
+    type="2"       — нажатие клавиши (Key Down)
+    type="3"       — отпускание клавиши (Key Up) — ОБЯЗАТЕЛЬНО отпускайте нажатые клавиши!
+    type="4"       — нажатие кнопки мыши (Mouse Down): value="1" ЛКМ, "2" СКМ, "3" ПКМ
+    type="5"       — отпускание кнопки мыши (Mouse Up): value="1" ЛКМ, "2" СКМ, "3" ПКМ
+    value="..."    — код клавиши Windows Virtual-Key (VK, для совместимости с DeviceDriver.exe) или кнопка мыши 1..3
+    hid="0x.."     — USB HID Usage ID (используется AK980Config напрямую; если не задан, берётся из value)
+    delay_time="…" — пауза ПОСЛЕ этого шага в миллисекундах (минимум 10, максимум 65535)
+-->
+<macro>
+  <macroinfo name="Ctrl+Shift+C и клик ЛКМ" times="1" type="1" delaytime="20">
+    <macroitems>
+      <!-- 1. Нажать левый Ctrl (VK 162 / 0xA2 -> HID 0xE0) -->
+      <item desc="Клавиша ↓ (Down): Ctrl (левый) (HID E0)" type="2" value="162" hid="0xE0" delay_time="20" />
+      <!-- 2. Нажать левый Shift (VK 160 / 0xA0 -> HID 0xE1) -->
+      <item desc="Клавиша ↓ (Down): Shift (левый) (HID E1)" type="2" value="160" hid="0xE1" delay_time="20" />
+      <!-- 3. Нажать C (VK 67 / 0x43 -> HID 0x06) -->
+      <item desc="Клавиша ↓ (Down): C (HID 06)" type="2" value="67" hid="0x06" delay_time="30" />
+
+      <!-- 4. Отпустить клавиши в обратном порядке -->
+      <item desc="Клавиша ↑ (Up): C (HID 06)" type="3" value="67" hid="0x06" delay_time="20" />
+      <item desc="Клавиша ↑ (Up): Shift (левый) (HID E1)" type="3" value="160" hid="0xE1" delay_time="20" />
+      <item desc="Клавиша ↑ (Up): Ctrl (левый) (HID E0)" type="3" value="162" hid="0xE0" delay_time="50" />
+
+      <!-- 5. Клик левой кнопкой мыши (ЛКМ: value="1") -->
+      <item desc="Мышь ↓ (Down): ЛКМ" type="4" value="1" hid="0x01" delay_time="25" />
+      <item desc="Мышь ↑ (Up): ЛКМ" type="5" value="1" hid="0x01" delay_time="10" />
+    </macroitems>
+  </macroinfo>
+</macro>

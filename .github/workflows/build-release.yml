@@ -1,0 +1,109 @@
+name: Build & Release AK980Config
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Тег релиза (например v0.1.0 — если задан, создаст GitHub Release с EXE)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    name: Test & Build EXE (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run unit & GUI smoke tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests -v
+
+      - name: Build AK980Config.exe
+        run: pyinstaller --noconfirm AK980Config.spec
+
+      - name: Smoke test built EXE & compute SHA-256
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:TEMP ("ak980_ci_" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          $db = Join-Path $tmp "test.db"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $p = Start-Process -FilePath "dist/AK980Config.exe" -ArgumentList "--dry-run","--db",$db -WorkingDirectory $tmp -PassThru
+          Start-Sleep -Seconds 4
+          if ($p.HasExited) { throw "AK980Config.exe exited prematurely with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (-not (Test-Path $db)) { throw "Database file was not created during smoke test" }
+          Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+          Get-FileHash -Path "dist/AK980Config.exe" -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLower())  AK980Config.exe" | Out-File -FilePath "dist/AK980Config.exe.sha256" -Encoding ascii
+          }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AK980Config-windows-x64
+          path: |
+            dist/AK980Config.exe
+            dist/AK980Config.exe.sha256
+            example_macro.xml
+
+      - name: Prepare Release Notes
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            "${{ github.ref_name }}"
+          } else {
+            "${{ inputs.release_tag }}"
+          }
+          $ver = $tag.TrimStart('v')
+          $notes = ""
+          if (Test-Path "CHANGELOG.md") {
+            $raw = Get-Content "CHANGELOG.md" -Raw -Encoding UTF8
+            $pattern = "(?ms)^##\s+\[?" + [regex]::Escape($ver) + "\]?.*?(?=^##\s+|\z)"
+            $m = [regex]::Match($raw, $pattern)
+            if ($m.Success) { $notes = $m.Value.Trim() }
+          }
+          if (-not $notes) {
+            $notes = "Автоматическая сборка **AK980Config** для ``$tag`` из исходного кода (все тесты ``pytest`` пройдены)."
+          }
+          $hash = Get-Content "dist/AK980Config.exe.sha256" -Raw
+          $notes += "`n`n### Файлы релиза`n- ``AK980Config.exe`` — автономный исполняемый файл для Windows x64`n- ``example_macro.xml`` — пример XML-макроса (совместим с ``DeviceDriver.exe``)`n- ``AK980Config.exe.sha256`` — контрольная сумма (``$($hash.Trim())``)"
+          $notes | Out-File -FilePath "release_notes.md" -Encoding UTF8
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: AK980 Config ${{ env.RELEASE_TAG }}
+          body_path: release_notes.md
+          generate_release_notes: true
+          files: |
+            dist/AK980Config.exe
+            dist/AK980Config.exe.sha256
+            example_macro.xml
