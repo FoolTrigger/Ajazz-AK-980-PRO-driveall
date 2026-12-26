@@ -498,14 +498,17 @@ from ak980.protocol import find_screen_device
 
 
 class FakeScreenDev:
-    def __init__(self, fail_at=None):
-        self.reports, self.reads, self.fail_at = [], 0, fail_at
+    def __init__(self, fail_at=None, error_text=""):
+        self.reports, self.reads, self.fail_at, self.error_text = [], 0, fail_at, error_text
 
     def write(self, data):
         if self.fail_at is not None and len(self.reports) == self.fail_at:
             return -1
         self.reports.append(bytes(data))
         return len(data)
+
+    def error(self):
+        return self.error_text
 
     def read(self, n, timeout=0):
         self.reads += 1
@@ -542,17 +545,17 @@ def test_screen_upload_session():
     ops = [p[2] for p in dev.sent]
     assert ops == [0x18, 0x72, 0x02]                                        # handshake -> заголовок -> commit
     hdr = dev.sent[1][1:]
-    assert hdr[2] == 1 and hdr[8] == hdr[9] == 48                           # слот и младший байт числа порций (дважды)
+    assert hdr[2] == 1 and hdr[8] == 48 and hdr[9] == 0                      # слот и uint16 LE числа порций (48 = 0x0030)
     assert len(screen.reports) == 48 and screen.reads == 48
     assert all(len(r) == 4097 and r[0] == 0 for r in screen.reports)        # Report ID 0 + 4096 байт
     assert b"".join(r[1:] for r in screen.reports) == build_stream(frames(3))
     assert progress[-1] == 100 and progress == sorted(progress)
 
 
-def test_screen_chunk_count_low_byte_like_original():
+def test_screen_chunk_count_uint16_le_like_original():
     kb, dev, _ = kb_with()
     upload_screen(kb, FakeScreenDev(), frames(60), progress=None)
-    assert dev.sent[1][9] == dev.sent[1][10] == 950 & 0xFF == 0xB6          # 950 = 0x3B6 -> оба байта 0xB6
+    assert dev.sent[1][9] == 0xB6 and dev.sent[1][10] == 0x03                # 950 = 0x03B6 -> байт 8=0xB6, байт 9=0x03
 
 
 def test_screen_cancel_and_errors_do_not_commit():
@@ -562,8 +565,8 @@ def test_screen_cancel_and_errors_do_not_commit():
         upload_screen(kb, FakeScreenDev(), frames(2), cancelled=lambda: calls.append(1) or len(calls) > 5)
     assert [p[2] for p in dev.sent] == [0x18, 0x72]                         # commit не отправлен
     kb, dev, _ = kb_with()
-    with pytest.raises(ProtocolError, match="Порция 4/"):
-        upload_screen(kb, FakeScreenDev(fail_at=3), frames(2))
+    with pytest.raises(ProtocolError, match="Порция 4/.*WaitForSingleObject"):
+        upload_screen(kb, FakeScreenDev(fail_at=3, error_text="WaitForSingleObject: 0x000003E5"), frames(2))
     assert 0x02 not in [p[2] for p in dev.sent]
     kb, _, _ = raw_kb()
     with pytest.raises(ProtocolError, match="только по USB"):
@@ -576,11 +579,20 @@ def test_screen_dry_run_needs_no_device():
 
 
 def test_find_screen_device_by_caps():
+    from ak980.protocol import open_screen_device
+
     wired = DeviceInfo(b"w", MODES[0], 3, 0xFF13, 1, "AK980 PRO", dict(input=65, output=65, feature=65))
     scr = DeviceInfo(b"s", MODES[0], 4, 0xFF14, 1, "AK980 PRO", dict(input=65, output=0x1001, feature=0))
     other_pid = DeviceInfo(b"x", MODES[1], 4, 0xFF14, 1, "dongle", dict(input=65, output=0x1001, feature=0))
     assert find_screen_device([wired, other_pid, scr], wired) is scr
     assert find_screen_device([wired, other_pid], wired) is None
+    sentinel = object()
+    assert open_screen_device(scr, open_fn=lambda _info: sentinel) is sentinel
+    if sys.platform == "win32":
+        missing = DeviceInfo(rb"\\?\hid#vid_0000&pid_0000#missing", MODES[0], 4, 0xFF14, 1, "x",
+                             dict(input=65, output=0x1001, feature=0))
+        with pytest.raises(ProtocolError, match="канал экрана"):
+            open_screen_device(missing)
 
 
 def test_raw_read_uses_full_33_bytes_and_drains_stale():

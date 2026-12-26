@@ -5,7 +5,7 @@
     заполняется 0xFF, поэтому неиспользованные байты заголовка и хвост последней порции — 0xFF, а не нули;
   * заголовок: [0] = число кадров, [1..N] = задержка кадра в единицах 2 мс (delay_ms/2, минимум 1);
   * порций ceil(размер / 4096); сессия: 04 18 -> 04 72 -> порции -> 04 02 (commit);
-  * 04 72: [2] = слот (номер в списке +1), [8] и [9] = младший байт числа порций (оба — так в коде оригинала);
+  * 04 72: [2] = слот (номер в списке +1), [8..9] = число порций uint16 LE (n & 0xFF, (n >> 8) & 0xFF — 0x422F22);
   * порция = output-отчёт 4097 Б (Report ID 0 + 4096 Б) в ОТДЕЛЬНЫЙ HID-интерфейс (OutputReportByteLength == 0x1001),
     после каждой порции читается ответ до 300 мс (результат не проверяется), пауз Sleep нет.
 Отклонение от оригинала: задержка кадра ограничена 255 (в оригинале старшие биты просто отбрасываются).
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional, Sequence
 
-from .protocol import Keyboard, Op, ProtocolError, make_pdata
+from .protocol import Keyboard, Op, ProtocolError, _device_error, make_pdata
 from .rgb565 import FRAME_BYTES, MAX_FRAMES, Frame
 
 HEAD_LEN = 256
@@ -61,7 +61,7 @@ def upload_screen(kb: Keyboard, screen_dev, frames: Sequence[Frame], slot: int =
     n = len(stream) // CHUNK
     with t.session():
         kb.handshake()
-        kb._send(make_pdata(Op.SCREEN, {2: slot, 8: n & 0xFF, 9: n & 0xFF}))
+        kb._send(make_pdata(Op.SCREEN, {2: slot, 8: n & 0xFF, 9: (n >> 8) & 0xFF}))
         t.log(f"Экран: {len(frames)} кадров, {n} порций по {CHUNK} Б (заголовок: кадров={len(frames)}, "
               f"задержки={[delay_byte(f.delay_ms) for f in frames[:8]]}…)")
         step = max(1, n // 10)
@@ -76,7 +76,8 @@ def upload_screen(kb: Keyboard, screen_dev, frames: Sequence[Frame], slot: int =
                     raise ProtocolError(f"Порция {i + 1}/{n}: ошибка записи: {exc}. Commit не отправлен.",
                                         io_error=True) from exc
                 if written is None or written < 0:
-                    raise ProtocolError(f"Порция {i + 1}/{n}: запись не удалась. Commit не отправлен.",
+                    err = _device_error(screen_dev, "запись не удалась")
+                    raise ProtocolError(f"Порция {i + 1}/{n}: {err}. Commit не отправлен.",
                                         io_error=True)
                 try:
                     screen_dev.read(SCREEN_REPORT_LEN, ACK_READ_TIMEOUT_MS)     # как у оригинала: ждём ответ, не проверяя

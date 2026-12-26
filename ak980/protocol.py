@@ -994,6 +994,142 @@ def open_device(info: DeviceInfo, hid_module=None):
     return dev
 
 
+class _Win32ScreenDevice:
+    """Overlapped HID WriteFile/ReadFile для канала экрана (0x1001 Б) на Windows.
+
+    В отличие от hidapi, жёстко ограничивающего hid_write 1000 мс (WaitForSingleObject),
+    даёт контроллеру до write_timeout_ms (по умолчанию 10 с) на стирание SPI-флеша перед первым блоком —
+    как CreateFileA + WriteFile + GetOverlappedResult(..., TRUE) в оригинальном DeviceDriver.exe (0x4516D0).
+    """
+
+    def __init__(self, path: bytes | str, write_timeout_ms: int = 10_000):
+        import ctypes
+        from ctypes import wintypes
+
+        class _OVERLAPPED_OFFSET(ctypes.Structure):
+            _fields_ = [("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD)]
+
+        class _OVERLAPPED_UNION(ctypes.Union):
+            _fields_ = [("s", _OVERLAPPED_OFFSET), ("Pointer", ctypes.c_void_p)]
+
+        class OVERLAPPED(ctypes.Structure):
+            _fields_ = [
+                ("Internal", ctypes.c_size_t),
+                ("InternalHigh", ctypes.c_size_t),
+                ("u", _OVERLAPPED_UNION),
+                ("hEvent", wintypes.HANDLE),
+            ]
+
+        self._ctypes = ctypes
+        self._wintypes = wintypes
+        self._OVERLAPPED = OVERLAPPED
+        self._write_timeout_ms = int(write_timeout_ms)
+        self._error = ""
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.CreateEventW.restype = wintypes.HANDLE
+        k32.ResetEvent.argtypes = [wintypes.HANDLE]
+        k32.ResetEvent.restype = wintypes.BOOL
+        k32.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                                  ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(OVERLAPPED)]
+        k32.WriteFile.restype = wintypes.BOOL
+        k32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                                 ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(OVERLAPPED)]
+        k32.ReadFile.restype = wintypes.BOOL
+        k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.WaitForSingleObject.restype = wintypes.DWORD
+        k32.GetOverlappedResult.argtypes = [wintypes.HANDLE, ctypes.POINTER(OVERLAPPED),
+                                            ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
+        k32.GetOverlappedResult.restype = wintypes.BOOL
+        k32.CancelIo.argtypes = [wintypes.HANDLE]
+        k32.CancelIo.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        self._k32 = k32
+        path_str = path.decode("utf-8", "replace") if isinstance(path, bytes) else path
+        invalid = wintypes.HANDLE(-1).value
+        handle = k32.CreateFileW(path_str, 0xC0000000, 3, None, 3, 0x40000000, None)
+        if handle in (None, invalid):
+            err = ctypes.get_last_error()
+            raise OSError(err, ctypes.FormatError(err))
+        self._handle = handle
+        self._write_ev = k32.CreateEventW(None, True, False, None)
+        self._read_ev = k32.CreateEventW(None, True, False, None)
+
+    def error(self) -> str:
+        return self._error
+
+    def write(self, data: bytes) -> int:
+        raw = bytes(data)
+        self._error = ""
+        self._k32.ResetEvent(self._write_ev)
+        ol = self._OVERLAPPED(hEvent=self._write_ev)
+        buf = self._ctypes.create_string_buffer(raw, len(raw))
+        written = self._wintypes.DWORD(0)
+        ok = self._k32.WriteFile(self._handle, buf, len(raw), self._ctypes.byref(written), self._ctypes.byref(ol))
+        if ok:
+            return int(written.value or len(raw))
+        err = self._ctypes.get_last_error()
+        if err != 997:  # ERROR_IO_PENDING
+            self._error = f"WriteFile (0x{err:08X}): {self._ctypes.FormatError(err).strip()}"
+            return -1
+        wait_res = self._k32.WaitForSingleObject(self._write_ev, self._write_timeout_ms)
+        if wait_res != 0:
+            self._k32.CancelIo(self._handle)
+            self._k32.WaitForSingleObject(self._write_ev, 200)
+            self._error = f"Таймаут записи HID-отчёта ({self._write_timeout_ms} мс, wait=0x{wait_res:08X})"
+            return -1
+        if not self._k32.GetOverlappedResult(self._handle, self._ctypes.byref(ol), self._ctypes.byref(written), False):
+            err = self._ctypes.get_last_error()
+            self._error = f"GetOverlappedResult (0x{err:08X}): {self._ctypes.FormatError(err).strip()}"
+            return -1
+        return int(written.value)
+
+    def read(self, size: int, timeout_ms: int = 300) -> bytes:
+        self._k32.ResetEvent(self._read_ev)
+        ol = self._OVERLAPPED(hEvent=self._read_ev)
+        buf = self._ctypes.create_string_buffer(size)
+        got = self._wintypes.DWORD(0)
+        ok = self._k32.ReadFile(self._handle, buf, size, self._ctypes.byref(got), self._ctypes.byref(ol))
+        if ok:
+            return buf.raw[:got.value]
+        err = self._ctypes.get_last_error()
+        if err != 997:
+            return b""
+        if self._k32.WaitForSingleObject(self._read_ev, max(0, int(timeout_ms))) != 0:
+            self._k32.CancelIo(self._handle)
+            self._k32.WaitForSingleObject(self._read_ev, 50)
+            return b""
+        if not self._k32.GetOverlappedResult(self._handle, self._ctypes.byref(ol), self._ctypes.byref(got), False):
+            return b""
+        return buf.raw[:got.value]
+
+    def close(self) -> None:
+        for attr in ("_handle", "_write_ev", "_read_ev"):
+            h = getattr(self, attr, None)
+            if h:
+                setattr(self, attr, None)
+                try:
+                    self._k32.CloseHandle(h)
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+def open_screen_device(info: DeviceInfo, hid_module=None, open_fn=None, write_timeout_ms: int = 10_000):
+    """Открывает канал экрана (0x1001 Б). На Windows для реального HID-пути использует overlapped WriteFile
+    с таймаутом write_timeout_ms (10 с) вместо встроенного 1 с предела hidapi."""
+    path_str = info.path.decode("utf-8", "ignore") if isinstance(info.path, bytes) else str(info.path or "")
+    if sys.platform == "win32" and hid_module is None and open_fn is None and path_str.startswith("\\\\"):
+        try:
+            return _Win32ScreenDevice(info.path, write_timeout_ms=write_timeout_ms)
+        except OSError as exc:
+            raise ProtocolError(f"Не удалось открыть канал экрана {info.label()}: {exc}", io_error=True) from exc
+    return (open_fn or open_device)(info, hid_module=hid_module) if open_fn is None else open_fn(info)
+
+
 def connect(transport: Transport, infos: Sequence[DeviceInfo], open_fn=open_device):
     """Перебирает кандидатов, на каждом пробует нужный протокол (handshake / пинг с эхом).
     Возвращает (info, kind); transport.device и transport.mode настроены."""

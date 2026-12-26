@@ -28,7 +28,7 @@ from .protocol import (CMD_DELAY_MS, ENTRY_FN, ENTRY_NONE, MACRO_ACT_KEY_DOWN, M
                        SYSTEM_KEYS, WINDOWS_SHORTCUTS, DeviceInfo, Keyboard, MacroStep, ProtocolError, Transport,
                        build_macro_raw, build_macro_usb_blob, connect, entry_key, entry_macro, entry_media,
                        entry_mouse, entry_multikey, entry_system, enumerate_devices, find_screen_device,
-                       frame_checksum, hid_to_vk, make_pdata, open_device, usable, vk_to_hid)
+                       frame_checksum, hid_to_vk, make_pdata, open_device, open_screen_device, usable, vk_to_hid)
 from . import effects as fx
 from .rgb565 import (FRAME_BYTES, MAX_FRAMES, SCREEN_H, SCREEN_W, Frame, export_bin, image_to_rgb565,
                      load_frames)
@@ -2323,7 +2323,7 @@ class MainWindow(QMainWindow):
         self._update_state()
 
         def work() -> int:
-            dev = None if target is None else open_device(target)
+            dev = None if target is None else open_screen_device(target)
             try:
                 return upload_screen(self.kb, dev, frames, 1, self.progressed.emit, lambda: self._cancel)
             finally:

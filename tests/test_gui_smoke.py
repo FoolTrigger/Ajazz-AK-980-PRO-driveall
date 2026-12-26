@@ -170,7 +170,7 @@ def test_screen_upload_dry_run(win, tmp_path, monkeypatch):
     win._upload_screen()
     spin(2500)
     log = win.log.toPlainText()
-    assert "TX 00 04 72 01 00 00 00 00 00 30 30" in log and "порция 48/48" in log and "TX 00 04 02" in log
+    assert "TX 00 04 72 01 00 00 00 00 00 30 …" in log and "порция 48/48" in log and "TX 00 04 02" in log
     assert win.progress_bar.value() == 100 and not win.uploading
 
 
