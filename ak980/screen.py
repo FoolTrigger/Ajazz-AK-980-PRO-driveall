@@ -70,11 +70,19 @@ def upload_screen(kb: Keyboard, screen_dev, frames: Sequence[Frame], slot: int =
                 raise ProtocolError("Отменено: commit не отправлен, содержимое экрана не изменено")
             if not t.dry_run:
                 report = b"\x00" + stream[i * CHUNK:(i + 1) * CHUNK]
+                if i == 0:
+                    t.log(f"Экран: отправка порции 1/{n} (ожидание стирания флеш-памяти до 60 с)…")
                 try:
-                    written = screen_dev.write(report)
+                    if hasattr(screen_dev, "write_screen"):
+                        written = screen_dev.write_screen(
+                            report, timeout_ms=60_000 if i == 0 else 15_000, cancelled=cancelled)
+                    else:
+                        written = screen_dev.write(report)
                 except (OSError, ValueError) as exc:
                     raise ProtocolError(f"Порция {i + 1}/{n}: ошибка записи: {exc}. Commit не отправлен.",
                                         io_error=True) from exc
+                if cancelled and cancelled():
+                    raise ProtocolError("Отменено: commit не отправлен, содержимое экрана не изменено")
                 if written is None or written < 0:
                     err = _device_error(screen_dev, "запись не удалась")
                     raise ProtocolError(f"Порция {i + 1}/{n}: {err}. Commit не отправлен.",

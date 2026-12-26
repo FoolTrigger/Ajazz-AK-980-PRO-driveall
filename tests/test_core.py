@@ -568,6 +568,16 @@ def test_screen_cancel_and_errors_do_not_commit():
     with pytest.raises(ProtocolError, match="Порция 4/.*WaitForSingleObject"):
         upload_screen(kb, FakeScreenDev(fail_at=3, error_text="WaitForSingleObject: 0x000003E5"), frames(2))
     assert 0x02 not in [p[2] for p in dev.sent]
+    kb, dev, _ = kb_with()
+    timeouts = []
+
+    class CancellableScreenDev(FakeScreenDev):
+        def write_screen(self, data, timeout_ms=None, cancelled=None):
+            timeouts.append(timeout_ms)
+            return super().write(data)
+
+    upload_screen(kb, CancellableScreenDev(), frames(1))
+    assert timeouts[0] == 60_000 and all(t == 15_000 for t in timeouts[1:])
     kb, _, _ = raw_kb()
     with pytest.raises(ProtocolError, match="только по USB"):
         upload_screen(kb, FakeScreenDev(), frames(1))

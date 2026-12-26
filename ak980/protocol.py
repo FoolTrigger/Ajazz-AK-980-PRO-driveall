@@ -1063,30 +1063,50 @@ class _Win32ScreenDevice:
         return self._error
 
     def write(self, data: bytes) -> int:
+        return self.write_screen(data)
+
+    def write_screen(self, data: bytes, timeout_ms: Optional[int] = None,
+                     cancelled: Optional[Callable[[], bool]] = None) -> int:
         raw = bytes(data)
         self._error = ""
         self._k32.ResetEvent(self._write_ev)
         ol = self._OVERLAPPED(hEvent=self._write_ev)
         buf = self._ctypes.create_string_buffer(raw, len(raw))
         written = self._wintypes.DWORD(0)
-        ok = self._k32.WriteFile(self._handle, buf, len(raw), self._ctypes.byref(written), self._ctypes.byref(ol))
+        ok = self._k32.WriteFile(self._handle, buf, len(raw), None, self._ctypes.byref(ol))
         if ok:
+            self._k32.GetOverlappedResult(self._handle, self._ctypes.byref(ol), self._ctypes.byref(written), False)
             return int(written.value or len(raw))
         err = self._ctypes.get_last_error()
         if err != 997:  # ERROR_IO_PENDING
             self._error = f"WriteFile (0x{err:08X}): {self._ctypes.FormatError(err).strip()}"
             return -1
-        wait_res = self._k32.WaitForSingleObject(self._write_ev, self._write_timeout_ms)
-        if wait_res != 0:
-            self._k32.CancelIo(self._handle)
-            self._k32.WaitForSingleObject(self._write_ev, 200)
-            self._error = f"Таймаут записи HID-отчёта ({self._write_timeout_ms} мс, wait=0x{wait_res:08X})"
-            return -1
-        if not self._k32.GetOverlappedResult(self._handle, self._ctypes.byref(ol), self._ctypes.byref(written), False):
-            err = self._ctypes.get_last_error()
-            self._error = f"GetOverlappedResult (0x{err:08X}): {self._ctypes.FormatError(err).strip()}"
-            return -1
-        return int(written.value)
+        limit_ms = self._write_timeout_ms if timeout_ms is None else max(1, int(timeout_ms))
+        deadline = time.monotonic() + limit_ms / 1000.0
+        wait_res = 0x102
+        while True:
+            rem_ms = int((deadline - time.monotonic()) * 1000)
+            if rem_ms <= 0:
+                break
+            wait_res = self._k32.WaitForSingleObject(self._write_ev, min(250, rem_ms))
+            if wait_res == 0:
+                if not self._k32.GetOverlappedResult(self._handle, self._ctypes.byref(ol),
+                                                     self._ctypes.byref(written), False):
+                    err = self._ctypes.get_last_error()
+                    self._error = f"GetOverlappedResult (0x{err:08X}): {self._ctypes.FormatError(err).strip()}"
+                    return -1
+                return int(written.value or len(raw))
+            if wait_res != 0x102:  # не WAIT_TIMEOUT -> ошибка ожидания
+                break
+            if cancelled and cancelled():
+                self._k32.CancelIo(self._handle)
+                self._k32.WaitForSingleObject(self._write_ev, 200)
+                self._error = "Отменено пользователем"
+                return -1
+        self._k32.CancelIo(self._handle)
+        self._k32.WaitForSingleObject(self._write_ev, 200)
+        self._error = f"Таймаут записи HID-отчёта ({limit_ms} мс, wait=0x{wait_res:08X})"
+        return -1
 
     def read(self, size: int, timeout_ms: int = 300) -> bytes:
         self._k32.ResetEvent(self._read_ev)
