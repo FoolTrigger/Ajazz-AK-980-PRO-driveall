@@ -27,6 +27,13 @@ def spin(ms=400):
     loop.exec()
 
 
+def wait_for(pred, timeout_ms=2500):
+    import time
+    deadline = time.monotonic() + timeout_ms / 1000
+    while not pred() and time.monotonic() < deadline:
+        spin(30)
+
+
 @pytest.fixture
 def win():
     QApplication.instance() or QApplication([])
@@ -382,7 +389,7 @@ def test_profiles_system_keys_and_live_light_in_gui(tmp_path):
     w = MainWindow(parse_layout(LAYOUT), Storage(db), dry_run=True)
     w.live_chk.setChecked(True)
     _select(w, 12)
-    spin(450)
+    wait_for(lambda: "TX 00 0C " in w.log.toPlainText())
     assert "TX 00 0C " in w.log.toPlainText()
 
     # Системная клавиша и синхронизация контролов при выборе клавиши
