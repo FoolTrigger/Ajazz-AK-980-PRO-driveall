@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDockWidget,
                                QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
@@ -65,6 +65,22 @@ HINT_ORIGINAL = ("\n\nЗапущен оригинальный драйвер AJA
 
 def css(c: RGB) -> str:
     return f"rgb({c[0]},{c[1]},{c[2]})"
+
+
+def _load_app_icon() -> Optional[QIcon]:
+    roots = [Path(__file__).resolve().parents[1], Path.cwd()]
+    if getattr(sys, "frozen", False):
+        roots.insert(0, Path(sys.executable).parent)
+        if hasattr(sys, "_MEIPASS"):
+            roots.insert(0, Path(sys._MEIPASS))
+    for base in roots:
+        for rel in ("assets/app_icon.ico", "assets/app_icon.png"):
+            p = base / rel
+            if p.is_file():
+                ic = QIcon(str(p))
+                if not ic.isNull():
+                    return ic
+    return None
 
 
 class _Signals(QObject):
@@ -253,6 +269,9 @@ class MainWindow(QMainWindow):
     def __init__(self, layout: Layout, storage: Storage, dry_run: bool = False):
         super().__init__()
         self.setWindowTitle(f"AK980 Config {__version__}")
+        self._app_icon = _load_app_icon()
+        if self._app_icon is not None:
+            self.setWindowIcon(self._app_icon)
         self.resize(980, 760)
         self.layout_, self.storage = layout, storage
         self.pool = QThreadPool.globalInstance()
@@ -469,7 +488,7 @@ class MainWindow(QMainWindow):
     def _build_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        icon = self._app_icon or self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
         tray = QSystemTrayIcon(icon, self)
         tray.setToolTip(f"AK980 Config {__version__}")
         menu = QMenu(self)
@@ -654,8 +673,9 @@ class MainWindow(QMainWindow):
         arow.addWidget(apply_btn, 1)
         arow.addWidget(self.live_chk)
         lay.addLayout(arow)
-        note = QLabel(fx.DISCLAIMER + " Запись во Flash (commit) выполняется автоматически; порядок каналов RGB выведен — "
-                      "проверьте цвет глазами.")
+        note = QLabel(fx.DISCLAIMER + " Для статичной подсветки с реакцией на нажатия выберите режим «3 · Одноточечный Выкл» "
+                      "(клавиши светятся постоянно, нажатая кратковременно гаснет; в прошивке активен один режим 0–19 или 0x80). "
+                      "Запись во Flash (commit) выполняется автоматически; порядок каналов RGB выведен — проверьте цвет глазами.")
         note.setWordWrap(True)
         note.setStyleSheet("color:#b36b00")
         lay.addWidget(note)
@@ -2432,6 +2452,9 @@ class MainWindow(QMainWindow):
 def run(layout: Layout, storage: Storage, dry_run: bool = False) -> int:
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
+    icon = _load_app_icon()
+    if icon is not None:
+        app.setWindowIcon(icon)
     win = MainWindow(layout, storage, dry_run)
     win.show()
     return app.exec()

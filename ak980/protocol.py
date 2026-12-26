@@ -660,9 +660,18 @@ class Keyboard:
             raise ProtocolError(res.error, io_error=res.io_error)
 
     def _frame(self, frame: bytes, wait: bool = True) -> None:
-        res = self.t.send_frame(frame, wait)
-        if not res.ok:
-            raise ProtocolError(res.error, io_error=res.io_error)
+        last: Optional[ProtocolError] = None
+        for attempt in range(RAW_PING_TRIES):
+            res = self.t.send_frame(frame, wait)
+            if res.ok:
+                return
+            last = ProtocolError(res.error, io_error=res.io_error)
+            if res.io_error:
+                raise last
+            if attempt + 1 < RAW_PING_TRIES:
+                self.t._sleep(RAW_PING_RETRY_S)
+        if last is not None:
+            raise last
 
     def _frames(self, frames: list[bytes]) -> None:
         with self.t.session():
@@ -722,25 +731,12 @@ class Keyboard:
 
     # -- команды
     def handshake(self) -> None:
-        """USB: 04 18 (ACK). 2.4G: кадр-пинг с опкодом 02 и эхом (до 3 попыток, чтобы разбудить радиоканал)."""
+        """USB: 04 18 (ACK). 2.4G: кадр-пинг с опкодом 02 и эхом (до 3 попыток, как любой 2.4G-кадр)."""
         with self.t.session():
-            if not self.raw:
+            if self.raw:
+                self._frame(make_frame(RawOp.PING, 0, 0))
+            else:
                 self._send(make_pdata(Op.HANDSHAKE))
-                return
-            ping = make_frame(RawOp.PING, 0, 0)
-            last_exc: Optional[ProtocolError] = None
-            for attempt in range(RAW_PING_TRIES):
-                try:
-                    self._frame(ping)
-                    return
-                except ProtocolError as exc:
-                    if exc.io_error:
-                        raise
-                    last_exc = exc
-                    if attempt + 1 < RAW_PING_TRIES:
-                        self.t._sleep(RAW_PING_RETRY_S)
-            if last_exc is not None:
-                raise last_exc
 
     def set_light(self, mode: int, rgb: tuple[int, int, int], brightness: int, speed: int,
                   direction: int, colorful: bool = False) -> None:

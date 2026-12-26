@@ -397,6 +397,11 @@ def test_raw_echo_and_errors():
     wkb.handshake()
     assert len(wdev.frames) == 2 and 0.100 in wsleeps
 
+    # То же для 2.4G-подсветки: первый кадр 0x05 без эха автоматически повторяется и применяется с 1-й команды
+    lkb, ldev, lsleeps = raw_kb(WakeupRawDevice())
+    lkb.set_light(4, (0, 255, 127), 5, 0, 0, False)
+    assert len(ldev.frames) == 2 and ldev.frames[0][1] == 0x05 and 0.100 in lsleeps
+
 
 def test_exit_session_only_for_usb():
     kb, dev, _ = kb_with()
